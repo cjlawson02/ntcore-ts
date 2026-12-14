@@ -114,6 +114,8 @@ export const unsubscribeMessageParamsSchema = z.object({
 
 /** Schema for the announce message params in the NT protocol. */
 export const announceMessageParamsSchema = topicSchema.extend({
+  // Other publishers can announce custom types even when this client cannot publish them.
+  type: z.string(),
   pubuid: integerSchema.optional(),
 });
 
