@@ -138,7 +138,7 @@ describe('Topic', () => {
         type: 'string',
         properties: {},
       };
-      vi.spyOn(topic['client'].messenger.socket, 'isConnected').mockReturnValue(false);
+      vi.spyOn(topic['client'].messenger.socket, 'isConnected').mockReturnValueOnce(false);
 
       localTopic.setValue('from publisher');
 
@@ -389,6 +389,9 @@ describe('Topic', () => {
         await Promise.resolve();
         vi.advanceTimersByTime(3000);
         await expect(publishPromise).rejects.toThrow('was not announced within 3 seconds');
+        isolatedTopic.announce({ name: 'test2', id: 2, type: 'string', pubuid: 1, properties: {} });
+        expect(isolatedTopic.publisher).toBe(false);
+        expect(isolatedTopic.pubuid).toBeUndefined();
       } finally {
         vi.useRealTimers();
         isolatedClient.messenger.socket.stopAutoConnect();

@@ -346,8 +346,19 @@ export class NetworkTablesTopic<
         properties,
       };
 
-      return await this.client.messenger.publish(publishParams);
+      return this.publishWithParams(publishParams);
     });
+  }
+
+  protected async publishWithParams(params: PublishMessageParams): Promise<AnnounceMessage> {
+    try {
+      return await this.client.messenger.publish(params);
+    } catch (error) {
+      // A late announcement must not turn a failed attempt into a publisher.
+      this._pubuid = undefined;
+      this._publisher = false;
+      throw error;
+    }
   }
 
   /**

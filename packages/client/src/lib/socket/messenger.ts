@@ -161,6 +161,11 @@ export class Messenger {
    * @returns The announcement parameters.
    */
   async publish(params: PublishMessageParams, force?: boolean): Promise<AnnounceMessage> {
+    // Bind the announcement listener to the connection that sends the publish.
+    if (!this.socket.isConnected()) {
+      await this.socket.waitForConnection();
+    }
+    const websocket = this.socket.websocket;
     return new Promise((resolve, reject) => {
       // Check if the topic is already published
       if (this.publications.has(params.pubuid) && !force) {
@@ -186,7 +191,8 @@ export class Messenger {
       // Cleanup function to remove listener and clear timeouts
       const cleanup = () => {
         messengerLogger.trace('Cleanup: removing event listener and clearing timeouts', { topicName: params.name });
-        this.socket.websocket.removeEventListener('message', wsHandler);
+        websocket.removeEventListener('message', wsHandler);
+        websocket.removeEventListener('close', onClose);
         if (timeoutId) {
           clearTimeout(timeoutId);
           messengerLogger.trace('Main timeout cleared', { topicName: params.name });
@@ -260,25 +266,17 @@ export class Messenger {
       };
 
       messengerLogger.trace('Event listener attached', { topicName: params.name });
-      this.socket.websocket.addEventListener('message', wsHandler);
-
+      const onClose = () => rejector(new Error('Socket closed'));
+      websocket.addEventListener('message', wsHandler);
+      websocket.addEventListener('close', onClose);
+      timeoutId = setTimeout(() => {
+        // The server may have registered the publisher even if we missed the announcement.
+        if (this.socket.websocket === websocket && this.socket.isConnected()) {
+          this.socket.sendTextFrame({ method: 'unpublish', params: { pubuid: params.pubuid } });
+        }
+        rejector(new Error(`Topic ${params.name} was not announced within 3 seconds (3000ms)`));
+      }, 3000);
       this.sendPublishFrames(params);
-
-      // Reject the promise if the topic is not announced within 3 seconds
-      this.socket
-        .waitForConnection()
-        .then(() => {
-          if (resolved) {
-            return;
-          }
-
-          timeoutId = setTimeout(() => {
-            rejector(new Error(`Topic ${params.name} was not announced within 3 seconds (3000ms)`));
-          }, 3000);
-        })
-        .catch((error) => {
-          rejector(error);
-        });
     });
   }
 

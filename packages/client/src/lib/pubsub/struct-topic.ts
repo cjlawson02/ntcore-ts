@@ -216,7 +216,7 @@ export class NetworkTablesStructTopic<T extends object | object[]> extends Netwo
       this._publishProperties = properties;
       pubsubLogger.debug('Topic published', { topicName: this.name, pubuid, properties, type: typeString });
       const publishParams: PublishMessageParams = { type: typeString, name: this.name, pubuid, properties };
-      return await this.client.messenger.publish(publishParams);
+      return this.publishWithParams(publishParams);
     });
   }
 }
