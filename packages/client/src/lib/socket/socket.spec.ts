@@ -592,6 +592,19 @@ describe('NetworkTablesSocket', () => {
       expect(onAnnounce).toHaveBeenCalledWith(params);
     });
 
+    it('delivers custom and built-in announcements in the same frame', () => {
+      const custom = { name: '/Custom', id: 1, type: 'vendor.custom', properties: {} };
+      const speed = { name: '/Speed', id: 2, type: 'double', properties: {} };
+      server.send(JSON.stringify([custom, speed].map((params) => ({ method: 'announce', params }))));
+
+      expect(onAnnounce).toHaveBeenCalledWith(custom);
+      expect(onAnnounce).toHaveBeenCalledWith(speed);
+
+      const bytes = new Uint8Array([1, 2, 3]);
+      socket['onMessage']({ data: encode([1, 1000, 5, bytes]) } as unknown as MessageEvent);
+      expect(onTopicUpdate).toHaveBeenCalledWith({ topicId: 1, serverTime: 1000, typeNum: 5, value: bytes });
+    });
+
     it('should call the onUnannounce handler for an unannounce message', () => {
       const params: UnannounceMessageParams = {
         name: 'foo',
