@@ -63,6 +63,23 @@ describe('NetworkTablesJsonTopic', () => {
     expect(() => topic.setValue({ foo: 'x', n: 0 })).toThrow('Cannot set value on topic without being the publisher');
   });
 
+  it('parses each incoming JSON value once and still rejects non-object or non-string values', () => {
+    topic.announce({ name: '/json/test', id: 99, type: 'json', properties: {} });
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      client['onTopicUpdate']({ topicId: 99, value: '{"foo":"wire","n":2}', typeNum: 4, serverTime: 1 });
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(topic.getValue()).toEqual({ foo: 'wire', n: 2 });
+
+      client['onTopicUpdate']({ topicId: 99, value: 'null', typeNum: 4, serverTime: 2 });
+      client['onTopicUpdate']({ topicId: 99, value: 5, typeNum: 4, serverTime: 3 });
+      expect(topic.getValue()).toEqual({ foo: 'wire', n: 2 });
+      expect(topic.lastChangedTime).toBe(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it('throws on non-object JSON in updateValue', () => {
     expect(() => topic.updateValue('null', Date.now())).toThrow(/Bad JSON value/);
   });

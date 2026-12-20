@@ -53,8 +53,9 @@ Benchmarks measure how fast the client processes WebSocket messages. They are **
 
 - **Tier 1 (hot path)**: Binary frame processing in isolation—decode (msgpack), shape check, and callback. Benchmarks: one frame with 1, 10, or 100 messages.
 - **Tier 2 (`onMessage`)**: 100 binary frames through `onMessage` → `handleBinaryFrame` → `onTopicUpdate`.
+- **Tier 3 (value path)**: values through `PubSubClient.onTopicUpdate` into real topics (lookup, validation, `updateValue`) for boolean, string, `double[]` and JSON values, plus one announce frame settling 50 pending `publish()` calls.
 
-Both tiers use a mock server for the socket connection (no real NT server or robot). Results are reported as Hz (ops/sec), with min/max/mean and percentiles (e.g. p99).
+All tiers use a mock server for the socket connection (no real NT server or robot). Results are reported as Hz (ops/sec), with min/max/mean and percentiles (e.g. p99).
 
 **Findings** (Apple M1 Pro, Node 24)
 
@@ -64,6 +65,16 @@ Both tiers use a mock server for the socket connection (no real NT server or rob
 | 10 messages / frame            |               1.01M | 1.1 µs |      10.1M |
 | 100 messages / frame           |                143k | 7.1 µs |      14.3M |
 | 100 frames through `onMessage` |               16.1k |  63 µs |      1.61M |
+
+Tier 3 (Apple M1 Pro, Node 26)
+
+| Workload                                     | Batches/s |    Mean | Items/s |
+| -------------------------------------------- | --------: | ------: | ------: |
+| 1,000 boolean updates                        |     2.34k | 0.44 ms |   2.34M |
+| 1,000 string updates                         |     2.35k | 0.43 ms |   2.35M |
+| 1,000 `double[]` updates                     |     1.94k | 0.52 ms |   1.94M |
+| 1,000 JSON updates                           |     1.09k | 0.92 ms |   1.09M |
+| 5 announce frames, 50 pending publishes each |     2.23k | 0.48 ms |    558k |
 
 CI re-runs these benches on every PR and fails if throughput drops to half of `main`. See the [performance guide](https://ntcore.chrislawson.dev/guide/performance).
 

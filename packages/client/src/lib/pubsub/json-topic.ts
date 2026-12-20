@@ -1,4 +1,4 @@
-import { type ReadonlyValue, NetworkTablesTypeInfos } from '../types/types.js';
+import { type NetworkTablesTypes, type ReadonlyValue, NetworkTablesTypeInfos } from '../types/types.js';
 
 import { pubsubLogger } from '../util/logger.js';
 
@@ -76,6 +76,19 @@ export class NetworkTablesJsonTopic<T extends object> extends NetworkTablesTopic
     this.decodedValue = validated;
     this.setWireValue(encoded);
     this.afterSetWireValue();
+  }
+
+  /**
+   * Checks only that the wire value is a string. {@link updateValue} parses it and checks that it is a JSON
+   * object, so doing that here as well would parse every incoming value twice.
+   * @param value - The raw value from the wire.
+   * @returns The wire JSON string.
+   */
+  override validateWireValue(value: NetworkTablesTypes): string {
+    if (typeof value !== 'string') {
+      throw new Error(`Bad JSON value: expected a string, got ${typeof value}`);
+    }
+    return value;
   }
 
   /**

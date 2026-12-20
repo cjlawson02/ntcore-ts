@@ -1,3 +1,4 @@
+import { NetworkTablesTypeInfos } from '../types/types.js';
 import { pubsubLogger } from '../util/logger.js';
 
 import { NetworkTablesBaseTopic } from './base-topic.js';
@@ -160,6 +161,16 @@ export class NetworkTablesTopic<
    */
   getValue(): ReadonlyValue<TPublic> | null {
     return this._wireValue as ReadonlyValue<TPublic> | null;
+  }
+
+  /**
+   * Validates a raw value received from the server before it is passed to {@link updateValue}.
+   * This should only be called by the PubSubClient.
+   * @param value - The raw value from the wire.
+   * @returns The validated value (wire format).
+   */
+  validateWireValue(value: NetworkTablesTypes): NetworkTablesTypes {
+    return NetworkTablesTypeInfos.validateData(this._typeInfo, value);
   }
 
   /**

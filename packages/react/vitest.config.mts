@@ -27,6 +27,8 @@ export default defineConfig(() => ({
       reportsDirectory: '../../coverage/packages/react',
       provider: 'v8' as const,
       include: ['src/**/*.{ts,tsx}'],
+      // Benches never run under the test suite, so they would only count as uncovered source.
+      exclude: ['src/**/*.{bench,benchmark}.{ts,mts,cts,tsx}'],
     },
   },
   benchmark: {

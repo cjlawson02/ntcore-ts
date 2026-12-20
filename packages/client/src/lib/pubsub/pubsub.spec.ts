@@ -63,6 +63,7 @@ describe('PubSubClient', () => {
       name: 'test',
       id: 123,
       typeInfo: NetworkTablesTypeInfos.kString,
+      validateWireValue: (value: never) => NetworkTablesTypeInfos.validateData(NetworkTablesTypeInfos.kString, value),
       updateValue: vi.fn(),
       isRegular: () => true,
     };
@@ -81,6 +82,7 @@ describe('PubSubClient', () => {
       name: 'test',
       id: 123,
       typeInfo: NetworkTablesTypeInfos.kBoolean,
+      validateWireValue: (value: never) => NetworkTablesTypeInfos.validateData(NetworkTablesTypeInfos.kBoolean, value),
       updateValue: vi.fn(),
       isRegular: () => true,
     };
@@ -134,6 +136,7 @@ describe('PubSubClient', () => {
       name: '/proto/Pose',
       id: 42,
       typeInfo: NetworkTablesTypeInfos.kProtobuf,
+      validateWireValue: (value: never) => NetworkTablesTypeInfos.validateData(NetworkTablesTypeInfos.kProtobuf, value),
       updateValue: vi.fn(),
       getValue: vi.fn().mockReturnValue(decodedValue),
       isRegular: () => true,
