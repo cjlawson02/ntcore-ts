@@ -14,6 +14,11 @@
       "groupName": "oxc lint and format",
       "rangeStrategy": "pin",
       "automerge": false
+    },
+    {
+      "description": "vite (up to at least 8.4.4) declares an optional peer of sass@^1.70.0, so sass 2 breaks `npm install` (and the release job's lockfile refresh) with ERESOLVE. Hold sass below 2 until vite allows it.",
+      "matchPackageNames": ["sass"],
+      "allowedVersions": "<2.0.0"
     }
   ],
   "automergeStrategy": "squash"
