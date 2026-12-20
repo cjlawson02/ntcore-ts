@@ -619,4 +619,90 @@ describe('Topic', () => {
       await new Promise((resolve) => setTimeout(resolve, 3200));
     });
   });
+
+  describe('publish across reconnects', () => {
+    const announceFrame = (name: string, id: number, pubuid: number) =>
+      JSON.stringify([{ method: 'announce', params: { name, id, type: 'string', pubuid, properties: {} } }]);
+    const flush = async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+
+    it('stays the publisher after reinstantiate (changeURI/changeTeam)', async () => {
+      const url1 = 'ws://localhost:5820/nt/republish-1';
+      const url2 = 'ws://localhost:5821/nt/republish-2';
+      const server1 = new WSMock(url1);
+      const localClient = PubSubClient.getInstance(url1);
+      let server2: WSMock | undefined;
+      try {
+        await server1.connected;
+        await completeRttHandshake(server1, localClient.messenger.socket);
+        disableSocketIdleTimeout(localClient.messenger.socket);
+
+        const localTopic = new NetworkTablesTopic<string>(
+          localClient,
+          '/republish',
+          NetworkTablesTypeInfos.kString,
+          'x'
+        );
+        const publishPromise = localTopic.publish();
+        await flush();
+        const pubuid = localTopic.pubuid!;
+        server1.send(announceFrame('/republish', 1, pubuid));
+        await publishPromise;
+        expect(localTopic.publisher).toBe(true);
+
+        server2 = new WSMock(url2);
+        localClient.reinstantiate(url2);
+        await server2.connected;
+        await completeRttHandshake(server2, localClient.messenger.socket);
+        disableSocketIdleTimeout(localClient.messenger.socket);
+        await flush();
+
+        // The messenger re-sends the publish on reconnect; the server echoes the announce.
+        server2.send(announceFrame('/republish', 7, pubuid));
+        await flush();
+
+        expect(localTopic.pubuid).toBe(pubuid);
+        expect(localTopic.publisher).toBe(true);
+      } finally {
+        localClient.messenger.socket.stopAutoConnect();
+        server1.close();
+        server2?.close();
+      }
+    });
+
+    it('keeps publish ahead of a later setproperties when queued while offline', async () => {
+      const url = 'ws://localhost:5822/nt/offline-order';
+      const localClient = PubSubClient.getInstance(url);
+      let server: WSMock | undefined;
+      try {
+        const localTopic = new NetworkTablesTopic<string>(
+          localClient,
+          '/offline-order',
+          NetworkTablesTypeInfos.kString,
+          'x'
+        );
+        void localTopic.publish({ retained: true }).catch(() => undefined);
+        void localClient.messenger
+          .setProperties({ name: '/offline-order', update: { persistent: true } })
+          .catch(() => undefined);
+
+        server = new WSMock(url);
+        await server.connected;
+        await completeRttHandshake(server, localClient.messenger.socket);
+        disableSocketIdleTimeout(localClient.messenger.socket);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+
+        const methods = server.messages
+          .filter((message): message is string => typeof message === 'string')
+          .flatMap((message) => JSON.parse(message) as { method: string }[])
+          .map((message) => message.method);
+        expect(methods).toContain('publish');
+        expect(methods.indexOf('publish')).toBeLessThan(methods.indexOf('setproperties'));
+      } finally {
+        localClient.messenger.socket.stopAutoConnect();
+        server?.close();
+      }
+    });
+  });
 });

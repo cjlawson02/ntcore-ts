@@ -403,6 +403,8 @@ describe('Messenger', () => {
         properties: {},
       };
 
+      // Stub the send so the frame isn't queued for later tests (and doesn't consume the isConnected mock).
+      vi.spyOn(messenger.socket, 'sendTextFrame').mockImplementationOnce(() => undefined);
       vi.spyOn(messenger.socket, 'isConnected').mockReturnValueOnce(false);
       vi.spyOn(messenger.socket, 'waitForConnection').mockRejectedValueOnce(new Error('connection failed'));
 

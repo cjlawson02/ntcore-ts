@@ -161,23 +161,28 @@ export class Messenger {
    * @returns The announcement parameters.
    */
   async publish(params: PublishMessageParams, force?: boolean): Promise<AnnounceMessage> {
-    // Bind the announcement listener to the connection that sends the publish.
+    // Check if the topic is already published
+    if (this.publications.has(params.pubuid) && !force) {
+      messengerLogger.debug('Publish rejected', {
+        topicName: params.name,
+        pubuid: params.pubuid,
+        reason: 'already published',
+      });
+      throw new Error('Topic is already published');
+    }
+
+    // Send (or queue, if offline) the publish frame now so it keeps its place relative to other
+    // control frames, e.g. a setproperties issued right after publish().
+    this.sendPublishFrames(params);
+
+    // Bind the announcement listener to the connection that delivers the publish. When offline, the
+    // queued frame is flushed during the handshake before waitForConnection() resolves, and this
+    // continuation runs before any reply can arrive.
     if (!this.socket.isConnected()) {
       await this.socket.waitForConnection();
     }
     const websocket = this.socket.websocket;
     return new Promise((resolve, reject) => {
-      // Check if the topic is already published
-      if (this.publications.has(params.pubuid) && !force) {
-        messengerLogger.debug('Publish rejected', {
-          topicName: params.name,
-          pubuid: params.pubuid,
-          reason: 'already published',
-        });
-        reject(new Error('Topic is already published'));
-        return;
-      }
-
       messengerLogger.debug('Publish request initiated', {
         topicName: params.name,
         pubuid: params.pubuid,
@@ -271,13 +276,23 @@ export class Messenger {
       websocket.addEventListener('close', onClose);
       timeoutId = setTimeout(() => {
         // The server may have registered the publisher even if we missed the announcement.
-        if (this.socket.websocket === websocket && this.socket.isConnected()) {
+        // Skip this for a forced re-publish of a live publication so we don't drop it server-side.
+        if (!this.publications.has(params.pubuid) && this.socket.websocket === websocket && this.socket.isConnected()) {
           this.socket.sendTextFrame({ method: 'unpublish', params: { pubuid: params.pubuid } });
         }
         rejector(new Error(`Topic ${params.name} was not announced within 3 seconds (3000ms)`));
       }, 3000);
-      this.sendPublishFrames(params);
     });
+  }
+
+  /**
+   * Whether the messenger currently tracks this publication (and will re-send it on reconnect).
+   * @param pubuid - The publication ID.
+   * @param name - The topic name.
+   * @returns True if the publication is registered for this topic.
+   */
+  ownsPublication(pubuid: number, name: string): boolean {
+    return this.publications.get(pubuid)?.name === name;
   }
 
   private sendPublishFrames(params: PublishMessageParams) {
