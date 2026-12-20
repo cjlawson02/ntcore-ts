@@ -697,9 +697,18 @@ describe('Messenger', () => {
         update: { persistent: true },
       };
 
+      // Stub the send so the frame isn't queued for later tests (and doesn't consume the isConnected mock).
+      vi.spyOn(messenger.socket, 'sendTextFrame').mockImplementationOnce(() => undefined);
+      vi.spyOn(messenger.socket, 'isConnected').mockReturnValueOnce(false);
       vi.spyOn(messenger.socket, 'waitForConnection').mockRejectedValueOnce(new Error('connection failed'));
 
       await expect(messenger.setProperties(params)).rejects.toThrow('connection failed');
+    });
+
+    it('rejects a pending setProperties when its socket closes', async () => {
+      const pending = messenger.setProperties({ name: '/closing', update: { persistent: true } });
+      server.close();
+      await expect(pending).rejects.toThrow('Socket closed');
     });
 
     it('should only resolve when ack is true', async () => {

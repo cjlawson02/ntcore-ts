@@ -671,6 +671,30 @@ describe('Topic', () => {
       }
     });
 
+    it('receives the setProperties ack on the reconnected socket', async () => {
+      const url = 'ws://localhost:5823/nt/props-reconnect';
+      // No server yet: the first connection attempt fails and a new WebSocket is created.
+      const localClient = PubSubClient.getInstance(url);
+      let server: WSMock | undefined;
+      try {
+        const pending = localClient.messenger.setProperties({ name: '/props', update: { persistent: true } });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        server = new WSMock(url);
+        await server.connected;
+        await completeRttHandshake(server, localClient.messenger.socket);
+        disableSocketIdleTimeout(localClient.messenger.socket);
+        await flush();
+
+        const ack = { method: 'properties', params: { name: '/props', ack: true, update: { persistent: true } } };
+        server.send(JSON.stringify([ack]));
+        await expect(pending).resolves.toEqual(ack);
+      } finally {
+        localClient.messenger.socket.stopAutoConnect();
+        server?.close();
+      }
+    });
+
     it('keeps publish ahead of a later setproperties when queued while offline', async () => {
       const url = 'ws://localhost:5822/nt/offline-order';
       const localClient = PubSubClient.getInstance(url);
