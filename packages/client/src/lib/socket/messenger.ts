@@ -161,18 +161,28 @@ export class Messenger {
    * @returns The announcement parameters.
    */
   async publish(params: PublishMessageParams, force?: boolean): Promise<AnnounceMessage> {
-    return new Promise((resolve, reject) => {
-      // Check if the topic is already published
-      if (this.publications.has(params.pubuid) && !force) {
-        messengerLogger.debug('Publish rejected', {
-          topicName: params.name,
-          pubuid: params.pubuid,
-          reason: 'already published',
-        });
-        reject(new Error('Topic is already published'));
-        return;
-      }
+    // Check if the topic is already published
+    if (this.publications.has(params.pubuid) && !force) {
+      messengerLogger.debug('Publish rejected', {
+        topicName: params.name,
+        pubuid: params.pubuid,
+        reason: 'already published',
+      });
+      throw new Error('Topic is already published');
+    }
 
+    // Send (or queue, if offline) the publish frame now so it keeps its place relative to other
+    // control frames, e.g. a setproperties issued right after publish().
+    this.sendPublishFrames(params);
+
+    // Bind the announcement listener to the connection that delivers the publish. When offline, the
+    // queued frame is flushed during the handshake before waitForConnection() resolves, and this
+    // continuation runs before any reply can arrive.
+    if (!this.socket.isConnected()) {
+      await this.socket.waitForConnection();
+    }
+    const websocket = this.socket.websocket;
+    return new Promise((resolve, reject) => {
       messengerLogger.debug('Publish request initiated', {
         topicName: params.name,
         pubuid: params.pubuid,
@@ -186,7 +196,8 @@ export class Messenger {
       // Cleanup function to remove listener and clear timeouts
       const cleanup = () => {
         messengerLogger.trace('Cleanup: removing event listener and clearing timeouts', { topicName: params.name });
-        this.socket.websocket.removeEventListener('message', wsHandler);
+        websocket.removeEventListener('message', wsHandler);
+        websocket.removeEventListener('close', onClose);
         if (timeoutId) {
           clearTimeout(timeoutId);
           messengerLogger.trace('Main timeout cleared', { topicName: params.name });
@@ -260,26 +271,28 @@ export class Messenger {
       };
 
       messengerLogger.trace('Event listener attached', { topicName: params.name });
-      this.socket.websocket.addEventListener('message', wsHandler);
-
-      this.sendPublishFrames(params);
-
-      // Reject the promise if the topic is not announced within 3 seconds
-      this.socket
-        .waitForConnection()
-        .then(() => {
-          if (resolved) {
-            return;
-          }
-
-          timeoutId = setTimeout(() => {
-            rejector(new Error(`Topic ${params.name} was not announced within 3 seconds (3000ms)`));
-          }, 3000);
-        })
-        .catch((error) => {
-          rejector(error);
-        });
+      const onClose = () => rejector(new Error('Socket closed'));
+      websocket.addEventListener('message', wsHandler);
+      websocket.addEventListener('close', onClose);
+      timeoutId = setTimeout(() => {
+        // The server may have registered the publisher even if we missed the announcement.
+        // Skip this for a forced re-publish of a live publication so we don't drop it server-side.
+        if (!this.publications.has(params.pubuid) && this.socket.websocket === websocket && this.socket.isConnected()) {
+          this.socket.sendTextFrame({ method: 'unpublish', params: { pubuid: params.pubuid } });
+        }
+        rejector(new Error(`Topic ${params.name} was not announced within 3 seconds (3000ms)`));
+      }, 3000);
     });
+  }
+
+  /**
+   * Whether the messenger currently tracks this publication (and will re-send it on reconnect).
+   * @param pubuid - The publication ID.
+   * @param name - The topic name.
+   * @returns True if the publication is registered for this topic.
+   */
+  ownsPublication(pubuid: number, name: string): boolean {
+    return this.publications.get(pubuid)?.name === name;
   }
 
   private sendPublishFrames(params: PublishMessageParams) {
@@ -380,13 +393,23 @@ export class Messenger {
       params,
     };
 
+    // Send (or queue, if offline) now so the frame keeps call order with other control frames.
+    this._socket.sendTextFrame(message);
+
+    // Bind the ack listener to the connection that delivers the frame (see publish()).
+    if (!this.socket.isConnected()) {
+      await this.socket.waitForConnection();
+    }
+    const websocket = this._socket.websocket;
     return new Promise((resolve, reject) => {
       let timeoutId: NodeJS.Timeout | null = null;
+      let settled = false;
 
-      // Cleanup function to remove listener and clear timeout
+      // Cleanup function to remove listeners and clear timeout
       const cleanup = () => {
         messengerLogger.trace('Cleanup: removing event listener and clearing timeout', { topicName: params.name });
-        this._socket.websocket.removeEventListener('message', wsHandler);
+        websocket.removeEventListener('message', wsHandler);
+        websocket.removeEventListener('close', onClose);
         if (timeoutId) {
           clearTimeout(timeoutId);
           messengerLogger.trace('Timeout cleared', { topicName: params.name });
@@ -395,6 +418,8 @@ export class Messenger {
       };
 
       const resolver = (message: PropertiesMessage) => {
+        if (settled) return;
+        settled = true;
         messengerLogger.trace('Promise resolver called', { topicName: params.name });
         cleanup();
         messengerLogger.debug('Properties ack received', { topicName: params.name, ack: message.params.ack });
@@ -403,6 +428,8 @@ export class Messenger {
 
       // Rejector function to cleanup before rejecting
       const rejector = (error: Error) => {
+        if (settled) return;
+        settled = true;
         messengerLogger.trace('Promise rejector called', { topicName: params.name, error: error.message });
         cleanup();
         reject(error);
@@ -420,22 +447,14 @@ export class Messenger {
         }
       };
 
-      this._socket.websocket.addEventListener('message', wsHandler);
-
-      // Send the message to the server
-      this._socket.sendTextFrame(message);
+      const onClose = () => rejector(new Error('Socket closed'));
+      websocket.addEventListener('message', wsHandler);
+      websocket.addEventListener('close', onClose);
 
       // Reject the promise if an ACK is not received within 3 seconds
-      this.socket
-        .waitForConnection()
-        .then(() => {
-          timeoutId = setTimeout(() => {
-            rejector(new Error(`Properties for topic ${params.name} were not acknowledged within 3 seconds`));
-          }, 3000);
-        })
-        .catch((error) => {
-          rejector(error);
-        });
+      timeoutId = setTimeout(() => {
+        rejector(new Error(`Properties for topic ${params.name} were not acknowledged within 3 seconds`));
+      }, 3000);
     });
   }
 

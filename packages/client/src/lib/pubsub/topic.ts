@@ -346,8 +346,23 @@ export class NetworkTablesTopic<
         properties,
       };
 
-      return await this.client.messenger.publish(publishParams);
+      return this.publishWithParams(publishParams);
     });
+  }
+
+  protected async publishWithParams(params: PublishMessageParams): Promise<AnnounceMessage> {
+    try {
+      return await this.client.messenger.publish(params);
+    } catch (error) {
+      // A late announcement must not turn a failed attempt into a publisher. But if the messenger
+      // still owns this publication (e.g. republish after reinstantiate, which it re-sends itself
+      // on reconnect), keep the pubuid so the server's announce restores publisher status.
+      if (!this.client.messenger.ownsPublication(params.pubuid, params.name)) {
+        this._pubuid = undefined;
+        this._publisher = false;
+      }
+      throw error;
+    }
   }
 
   /**

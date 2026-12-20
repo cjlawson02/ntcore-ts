@@ -414,7 +414,7 @@ export class NetworkTablesProtobufTopic<T extends object> extends NetworkTablesT
         properties,
       };
 
-      return await this.client.messenger.publish(publishParams);
+      return this.publishWithParams(publishParams);
     });
   }
 }
