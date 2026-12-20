@@ -21,8 +21,9 @@ function protobufDescriptorJson(): Plugin {
       if (id === 'protobufjs/google/protobuf/descriptor.json') return VIRTUAL_DESCRIPTOR_ID;
       return null;
     },
-    load(id) {
-      if (id !== VIRTUAL_DESCRIPTOR_ID) return null;
+    // Rollup 5 encodes import attributes into the id (`…?attributes=…`), so match on rawId.
+    load(_id, { rawId }) {
+      if (rawId !== VIRTUAL_DESCRIPTOR_ID) return null;
       try {
         const descriptorPath = require.resolve('protobufjs/google/protobuf/descriptor.json');
         const data = JSON.parse(readFileSync(descriptorPath, 'utf8'));
