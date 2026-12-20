@@ -19,6 +19,14 @@ import type {
   typeNumSchema,
 } from './schemas.js';
 
+// Hoisted so validateData doesn't build a new schema on every value update.
+const booleanSchema = z.boolean();
+const stringSchema = z.string();
+const booleanArraySchema = z.array(booleanSchema);
+const finiteNumArraySchema = z.array(finiteNumSchema);
+const integerArraySchema = z.array(integerSchema);
+const stringArraySchema = z.array(stringSchema);
+
 export type TypeString = z.infer<typeof typeStringSchema>;
 export type TypeNum = z.infer<typeof typeNumSchema>;
 export type NetworkTablesTypeInfo = [TypeNum, TypeString];
@@ -126,7 +134,7 @@ export class NetworkTablesTypeInfos {
     switch (expectedTypeInfo) {
       // 0
       case NetworkTablesTypeInfos.kBoolean:
-        return z.boolean().parse(value);
+        return booleanSchema.parse(value);
       // 1
       case NetworkTablesTypeInfos.kDouble:
         return finiteNumSchema.parse(value);
@@ -138,9 +146,9 @@ export class NetworkTablesTypeInfos {
         return finiteNumSchema.parse(value);
       // 4
       case NetworkTablesTypeInfos.kString:
-        return z.string().parse(value);
+        return stringSchema.parse(value);
       case NetworkTablesTypeInfos.kJson: {
-        const parsedString = z.string().parse(value);
+        const parsedString = stringSchema.parse(value);
         const parsedJson = JSON.parse(parsedString);
         if (typeof parsedJson === 'object' && parsedJson !== null) {
           return parsedString;
@@ -181,19 +189,19 @@ export class NetworkTablesTypeInfos {
         }
       // 16
       case NetworkTablesTypeInfos.kBooleanArray:
-        return z.array(z.boolean()).parse(value);
+        return booleanArraySchema.parse(value);
       // 17
       case NetworkTablesTypeInfos.kDoubleArray:
-        return z.array(finiteNumSchema).parse(value);
+        return finiteNumArraySchema.parse(value);
       // 18
       case NetworkTablesTypeInfos.kIntegerArray:
-        return z.array(integerSchema).parse(value);
+        return integerArraySchema.parse(value);
       // 19
       case NetworkTablesTypeInfos.kFloatArray:
-        return z.array(finiteNumSchema).parse(value);
+        return finiteNumArraySchema.parse(value);
       // 20
       case NetworkTablesTypeInfos.kStringArray:
-        return z.array(z.string()).parse(value);
+        return stringArraySchema.parse(value);
 
       default: {
         // Type num 5: struct topics store full type in typeInfo (e.g. struct:Pose2d) for topic

@@ -1,6 +1,5 @@
 import { Messenger } from '../socket/messenger.js';
 import {
-  NetworkTablesTypeInfos,
   type AnnounceMessageParams,
   type BinaryMessageData,
   type NetworkTablesTypes,
@@ -239,7 +238,7 @@ export class PubSubClient {
       const current = this.findCurrentValue(params.name);
       if (!current) return replayed;
       try {
-        topic.updateValue(NetworkTablesTypeInfos.validateData(topic.typeInfo, current.value), current.serverTime);
+        topic.updateValue(topic.validateWireValue(current.value), current.serverTime);
         replayed.push(params);
       } catch (e) {
         pubsubLogger.warn('Skipping invalid replayed value for topic', { topicName: topic.name, error: String(e) });
@@ -321,7 +320,7 @@ export class PubSubClient {
         typeNum: message.typeNum,
       });
       try {
-        const validatedData = NetworkTablesTypeInfos.validateData(topic.typeInfo, message.value);
+        const validatedData = topic.validateWireValue(message.value);
         pubsubLogger.debug('Value validated successfully', { topicName: topic.name, topicId: message.topicId });
         pubsubLogger.trace('Type validation details', {
           topicName: topic.name,
@@ -426,7 +425,7 @@ export class PubSubClient {
     const topic = this.topics.get(knownTopic.name);
     if (topic) {
       try {
-        const validatedData = NetworkTablesTypeInfos.validateData(topic.typeInfo, message.value);
+        const validatedData = topic.validateWireValue(message.value);
         topic.updateValue(validatedData, message.serverTime);
         pubsubLogger.debug('Buffered value applied to topic', { topicName: knownTopic.name, topicId: message.topicId });
       } catch (e) {

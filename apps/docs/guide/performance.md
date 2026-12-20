@@ -21,12 +21,29 @@ Measured with `npm run bench` on an Apple M1 Pro, Node 24. React benches run in 
 
 Decode of a double is about 0.4 µs. Applying it through `useTopic` is about 10 µs per update. Batching 50 hook updates into one React commit stays under 250 µs mean.
 
+**Client value path** (Apple M1 Pro, Node 26)
+
+| Workload                                         |                          Rate |    Mean |
+| ------------------------------------------------ | ----------------------------: | ------: |
+| 1,000 boolean updates through `onTopicUpdate`    | 2.34k batches/s (2.34M upd/s) | 0.44 ms |
+| 1,000 string updates through `onTopicUpdate`     | 2.35k batches/s (2.35M upd/s) | 0.43 ms |
+| 1,000 `double[]` updates through `onTopicUpdate` | 1.94k batches/s (1.94M upd/s) | 0.52 ms |
+| 1,000 JSON updates through `onTopicUpdate`       | 1.09k batches/s (1.09M upd/s) | 0.92 ms |
+| 5 announce frames, 50 pending publishes each     | 2.23k batches/s (558k pubs/s) | 0.48 ms |
+
+Once a message is decoded, applying its value to a topic (lookup, validation, update) takes about 0.4–0.9 µs depending on the type.
+
 ## What is measured
 
 **Client** (`packages/client/src/lib/socket/*.bench.ts`)
 
 - Hot path: `handleBinaryFrame` — msgpack decode, lightweight binary shape check, `onTopicUpdate` callback.
 - `onMessage`: 100 binary frames through the WebSocket message handler.
+
+**Client value path** (`packages/client/src/lib/pubsub/pubsub.bench.ts`)
+
+- `PubSubClient.onTopicUpdate` into real topics: topic lookup, value validation and `updateValue`, for boolean, string, `double[]` and JSON values (JSON values go to a `NetworkTablesJsonTopic`).
+- One announce text frame settling 50 pending `publish()` calls, as at startup or on reconnect when many topics publish at once.
 
 **React** (`packages/react/src/lib/hooks.bench.tsx`)
 

@@ -188,36 +188,22 @@ describe('Messenger', () => {
     });
   });
 
-  describe('parseAndFilterMessage', () => {
-    it('should return an empty array for non-string websocket payloads', () => {
-      const result = (
-        messenger as unknown as {
-          parseAndFilterMessage: (event: { data: unknown }, method: string) => unknown[];
-        }
-      )['parseAndFilterMessage']({ data: new ArrayBuffer(0) }, 'announce');
-
-      expect(result).toEqual([]);
+  describe('pending operations', () => {
+    it('rejects pending publish and setProperties calls on reinstantiate', async () => {
+      const publish = messenger.publish({ name: '/pending', pubuid: 42, type: 'string', properties: {} });
+      const setProperties = messenger.setProperties({ name: '/pending', update: { persistent: true } });
+      messenger.reinstantiate('ws://localhost:5810/nt/elsewhere');
+      await expect(publish).rejects.toThrow('Socket closed');
+      await expect(setProperties).rejects.toThrow('Socket closed');
+      messenger.socket.stopAutoConnect();
     });
 
-    it('should throw when JSON parses to a non-array message payload', () => {
-      const singleMessage = {
-        method: 'announce',
-        params: {
-          name: 'test',
-          id: 1,
-          pubuid: 0,
-          type: 'string',
-          properties: {},
-        },
-      };
-
-      expect(() => {
-        (
-          messenger as unknown as {
-            parseAndFilterMessage: (event: { data: unknown }, method: string) => unknown[];
-          }
-        )['parseAndFilterMessage']({ data: JSON.stringify(singleMessage) }, 'announce');
-      }).toThrow();
+    it('forwards announcements to the client exactly once when they settle a publish', async () => {
+      const params: PublishMessageParams = { name: '/once', pubuid: 7, type: 'string', properties: {} };
+      const pending = messenger.publish(params);
+      server.send(JSON.stringify([{ method: 'announce', params: { ...params, id: 3 } }]));
+      await pending;
+      expect(onAnnounce).toHaveBeenCalledTimes(1);
     });
   });
 

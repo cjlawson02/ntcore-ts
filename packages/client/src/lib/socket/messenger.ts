@@ -1,4 +1,3 @@
-import { messageSchema } from '../types/schemas.js';
 import { messengerLogger } from '../util/logger.js';
 
 import { NetworkTablesSocket } from './socket.js';
@@ -22,6 +21,33 @@ import type {
   PropertiesMessage,
 } from '../types/types.js';
 
+interface PendingPublish {
+  params: PublishMessageParams;
+  resolve: (message: AnnounceMessage) => void;
+  reject: (error: Error) => void;
+}
+
+interface PendingProperties {
+  resolve: (message: PropertiesMessage) => void;
+  reject: (error: Error) => void;
+}
+
+function addWaiter<W>(map: Map<string, Set<W>>, name: string, waiter: W) {
+  let waiters = map.get(name);
+  if (!waiters) {
+    waiters = new Set();
+    map.set(name, waiters);
+  }
+  waiters.add(waiter);
+}
+
+function removeWaiter<W>(map: Map<string, Set<W>>, name: string, waiter: W) {
+  const waiters = map.get(name);
+  if (!waiters) return;
+  waiters.delete(waiter);
+  if (waiters.size === 0) map.delete(name);
+}
+
 /** NetworkTables client. */
 export class Messenger {
   private readonly _socket: NetworkTablesSocket;
@@ -31,6 +57,11 @@ export class Messenger {
   private _currentPubUID = 0;
   private _currentSubUID = 0;
   private readonly _onAnnounce: (_: AnnounceMessageParams) => void;
+  private readonly _onTopicProperties: (_: PropertiesMessageParams) => void;
+  // In-flight publish/setProperties calls, keyed by topic name. Settled from the socket's
+  // already-parsed text frames instead of each call re-parsing every frame itself.
+  private readonly pendingPublishes = new Map<string, Set<PendingPublish>>();
+  private readonly pendingProperties = new Map<string, Set<PendingProperties>>();
 
   /**
    * Gets the NetworkTablesSocket used by the Messenger.
@@ -56,14 +87,15 @@ export class Messenger {
     onTopicProperties: (_: PropertiesMessageParams) => void
   ) {
     this._onAnnounce = onAnnounce;
+    this._onTopicProperties = onTopicProperties;
     this._socket = NetworkTablesSocket.getInstance(
       serverUrl,
       this.onSocketOpen,
       this.onSocketClose,
       onTopicUpdate,
-      onAnnounce,
+      this.handleAnnounce,
       onUnannounce,
-      onTopicProperties
+      this.handleProperties
     );
   }
 
@@ -101,6 +133,7 @@ export class Messenger {
       subscriptionCount: this.subscriptions.size,
       publicationCount: this.publications.size,
     });
+    this.rejectPending(new Error('Socket closed'));
     this._socket.stopAutoConnect();
     this._socket.reinstantiate(serverUrl);
     this._socket.startAutoConnect();
@@ -128,30 +161,60 @@ export class Messenger {
   };
 
   /**
-   * Called when the socket closes.
+   * Called when the socket closes. Pending publish/setProperties calls were bound to that
+   * connection, so they can no longer be acknowledged.
    */
+  onSocketClose = () => {
+    this.rejectPending(new Error('Socket closed'));
+  };
 
-  onSocketClose = () => {};
-
-  private parseAndFilterMessage<T extends Message>(event: MessageEvent, method: Message['method']): T[] {
-    if (typeof event.data === 'string') {
-      messengerLogger.trace('Raw message received', { data: event.data });
-      const messageData = JSON.parse(event.data);
-      messengerLogger.trace('Message parsed from JSON', {
-        messageCount: Array.isArray(messageData) ? messageData.length : 1,
+  /**
+   * Forwards an announcement and settles any publish waiting on that topic.
+   * @param params - The announce params from the socket's parsed text frame.
+   */
+  private handleAnnounce = (params: AnnounceMessageParams) => {
+    this._onAnnounce(params);
+    const waiters = this.pendingPublishes.get(params.name);
+    if (!waiters) return;
+    for (const waiter of waiters) {
+      if (params.pubuid === waiter.params.pubuid) {
+        messengerLogger.debug('Announcement received', { topicName: params.name, pubuid: params.pubuid });
+        waiter.resolve({ method: 'announce', params });
+        continue;
+      }
+      // Topic announced by name but pubuid differs (e.g. the robot published first and the server
+      // announced before processing our publish). Treat as success: merge our pubuid so the topic
+      // marks us as publisher, then resolve.
+      messengerLogger.debug('Announcement received (name match, pubuid override)', {
+        topicName: params.name,
+        serverPubuid: params.pubuid,
+        ourPubuid: waiter.params.pubuid,
       });
-      const messages = messageSchema.parse(messageData);
-      messengerLogger.trace('Message schema validated', { messageCount: messages.length });
-      const filtered = messages.filter((msg) => msg.method === method) as T[];
-      messengerLogger.trace('Message filtered by method', {
-        method,
-        inputCount: messages.length,
-        outputCount: filtered.length,
-      });
-      return filtered;
+      const mergedParams = { ...params, pubuid: waiter.params.pubuid };
+      this._onAnnounce(mergedParams);
+      waiter.resolve({ method: 'announce', params: mergedParams });
     }
+  };
 
-    return [];
+  /**
+   * Forwards a properties update and settles any setProperties waiting on its ack.
+   * @param params - The properties params from the socket's parsed text frame.
+   */
+  private handleProperties = (params: PropertiesMessageParams) => {
+    this._onTopicProperties(params);
+    if (!params.ack) return;
+    const waiters = this.pendingProperties.get(params.name);
+    if (!waiters) return;
+    for (const waiter of waiters) {
+      messengerLogger.debug('Properties ack received', { topicName: params.name });
+      waiter.resolve({ method: 'properties', params });
+    }
+  };
+
+  private rejectPending(error: Error) {
+    for (const waiters of [...this.pendingPublishes.values(), ...this.pendingProperties.values()]) {
+      for (const waiter of waiters) waiter.reject(error);
+    }
   }
 
   /**
@@ -175,9 +238,9 @@ export class Messenger {
     // control frames, e.g. a setproperties issued right after publish().
     this.sendPublishFrames(params);
 
-    // Bind the announcement listener to the connection that delivers the publish. When offline, the
-    // queued frame is flushed during the handshake before waitForConnection() resolves, and this
-    // continuation runs before any reply can arrive.
+    // Register the waiter once the connection that delivers the publish is up; a close of that
+    // connection rejects it. When offline, the queued frame is flushed during the handshake before
+    // waitForConnection() resolves, and this continuation runs before any reply can arrive.
     if (!this.socket.isConnected()) {
       await this.socket.waitForConnection();
     }
@@ -190,97 +253,39 @@ export class Messenger {
         force,
       });
 
-      let timeoutId: NodeJS.Timeout | null = null;
-      let resolved = false;
-
-      // Cleanup function to remove listener and clear timeouts
-      const cleanup = () => {
-        messengerLogger.trace('Cleanup: removing event listener and clearing timeouts', { topicName: params.name });
-        websocket.removeEventListener('message', wsHandler);
-        websocket.removeEventListener('close', onClose);
-        if (timeoutId) {
-          clearTimeout(timeoutId);
-          messengerLogger.trace('Main timeout cleared', { topicName: params.name });
-        }
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      let settled = false;
+      const settle = () => {
+        if (settled) return false;
+        settled = true;
+        clearTimeout(timeoutId);
+        removeWaiter(this.pendingPublishes, params.name, waiter);
+        return true;
       };
-
-      // Listen for the announcement
-      const resolver = (msg: AnnounceMessage) => {
-        if (resolved) {
-          return;
-        }
-
-        messengerLogger.trace('Promise resolver called', { topicName: params.name, pubuid: params.pubuid });
-        resolved = true;
-        cleanup();
-        // Add the topic to the list of published topics
-        this.publications.set(params.pubuid, params);
-        messengerLogger.debug('Topic published', { topicName: params.name, pubuid: params.pubuid });
-
-        resolve(msg);
+      const waiter: PendingPublish = {
+        params,
+        resolve: (msg) => {
+          if (!settle()) return;
+          // Add the topic to the list of published topics
+          this.publications.set(params.pubuid, params);
+          messengerLogger.debug('Topic published', { topicName: params.name, pubuid: params.pubuid });
+          resolve(msg);
+        },
+        reject: (error) => {
+          if (!settle()) return;
+          messengerLogger.trace('Publish rejected', { topicName: params.name, error: error.message });
+          reject(error);
+        },
       };
+      addWaiter(this.pendingPublishes, params.name, waiter);
 
-      // Rejector function to cleanup before rejecting
-      const rejector = (error: Error) => {
-        if (resolved) {
-          return;
-        }
-
-        messengerLogger.trace('Promise rejector called', { topicName: params.name, error: error.message });
-        resolved = true;
-        cleanup();
-        reject(error);
-      };
-
-      const wsHandler = (event: MessageEvent) => {
-        const messages = this.parseAndFilterMessage<AnnounceMessage>(event, 'announce');
-        messengerLogger.debug('Messages filtered for announce', { count: messages.length });
-        for (const message of messages) {
-          // Match by name and pubuid
-          // We published with a pubuid, so we require the announcement to have the same pubuid
-          // This ensures we get the publish-triggered announcement, not a subscription-triggered one
-          // (per spec, server must respond to publish with announce containing pubuid)
-          const nameMatches = message.params.name === params.name;
-          const pubuidMatches = message.params.pubuid === params.pubuid;
-          if (nameMatches && pubuidMatches) {
-            messengerLogger.debug('Announcement received', {
-              topicName: message.params.name,
-              pubuid: message.params.pubuid,
-              matched: true,
-            });
-            // Notify topic before resolving so callers can assume "publish() resolved" => "topic announced"
-            this._onAnnounce(message.params);
-            resolver(message);
-            break;
-          }
-          // Fallback: topic announced by name but pubuid differs (e.g. robot published first).
-          // Server may have announced from another client before our publish was processed.
-          // Treat as success: merge our pubuid so the topic marks us as publisher, then resolve.
-          if (nameMatches && !resolved) {
-            messengerLogger.debug('Announcement received (name match, pubuid override)', {
-              topicName: message.params.name,
-              serverPubuid: message.params.pubuid,
-              ourPubuid: params.pubuid,
-            });
-            const mergedParams = { ...message.params, pubuid: params.pubuid };
-            this._onAnnounce(mergedParams);
-            resolver({ ...message, params: mergedParams });
-            break;
-          }
-        }
-      };
-
-      messengerLogger.trace('Event listener attached', { topicName: params.name });
-      const onClose = () => rejector(new Error('Socket closed'));
-      websocket.addEventListener('message', wsHandler);
-      websocket.addEventListener('close', onClose);
       timeoutId = setTimeout(() => {
         // The server may have registered the publisher even if we missed the announcement.
         // Skip this for a forced re-publish of a live publication so we don't drop it server-side.
         if (!this.publications.has(params.pubuid) && this.socket.websocket === websocket && this.socket.isConnected()) {
           this.socket.sendTextFrame({ method: 'unpublish', params: { pubuid: params.pubuid } });
         }
-        rejector(new Error(`Topic ${params.name} was not announced within 3 seconds (3000ms)`));
+        waiter.reject(new Error(`Topic ${params.name} was not announced within 3 seconds (3000ms)`));
       }, 3000);
     });
   }
@@ -396,64 +401,35 @@ export class Messenger {
     // Send (or queue, if offline) now so the frame keeps call order with other control frames.
     this._socket.sendTextFrame(message);
 
-    // Bind the ack listener to the connection that delivers the frame (see publish()).
+    // Register the ack waiter once the delivering connection is up (see publish()).
     if (!this.socket.isConnected()) {
       await this.socket.waitForConnection();
     }
-    const websocket = this._socket.websocket;
     return new Promise((resolve, reject) => {
-      let timeoutId: NodeJS.Timeout | null = null;
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
       let settled = false;
-
-      // Cleanup function to remove listeners and clear timeout
-      const cleanup = () => {
-        messengerLogger.trace('Cleanup: removing event listener and clearing timeout', { topicName: params.name });
-        websocket.removeEventListener('message', wsHandler);
-        websocket.removeEventListener('close', onClose);
-        if (timeoutId) {
-          clearTimeout(timeoutId);
-          messengerLogger.trace('Timeout cleared', { topicName: params.name });
-        }
-        messengerLogger.debug('Cleanup performed', { topicName: params.name });
-      };
-
-      const resolver = (message: PropertiesMessage) => {
-        if (settled) return;
+      const settle = () => {
+        if (settled) return false;
         settled = true;
-        messengerLogger.trace('Promise resolver called', { topicName: params.name });
-        cleanup();
-        messengerLogger.debug('Properties ack received', { topicName: params.name, ack: message.params.ack });
-        resolve(message);
+        clearTimeout(timeoutId);
+        removeWaiter(this.pendingProperties, params.name, waiter);
+        return true;
       };
-
-      // Rejector function to cleanup before rejecting
-      const rejector = (error: Error) => {
-        if (settled) return;
-        settled = true;
-        messengerLogger.trace('Promise rejector called', { topicName: params.name, error: error.message });
-        cleanup();
-        reject(error);
+      const waiter: PendingProperties = {
+        resolve: (msg) => {
+          if (settle()) resolve(msg);
+        },
+        reject: (error) => {
+          if (!settle()) return;
+          messengerLogger.trace('Properties update rejected', { topicName: params.name, error: error.message });
+          reject(error);
+        },
       };
-
-      const wsHandler = (event: MessageEvent) => {
-        const messages = this.parseAndFilterMessage<PropertiesMessage>(event, 'properties');
-        messengerLogger.debug('Messages filtered for properties', { count: messages.length });
-        for (const message of messages) {
-          if (message.params.name === params.name && message.params.ack) {
-            messengerLogger.debug('Properties message matched', { topicName: params.name, ack: message.params.ack });
-            resolver(message);
-            break;
-          }
-        }
-      };
-
-      const onClose = () => rejector(new Error('Socket closed'));
-      websocket.addEventListener('message', wsHandler);
-      websocket.addEventListener('close', onClose);
+      addWaiter(this.pendingProperties, params.name, waiter);
 
       // Reject the promise if an ACK is not received within 3 seconds
       timeoutId = setTimeout(() => {
-        rejector(new Error(`Properties for topic ${params.name} were not acknowledged within 3 seconds`));
+        waiter.reject(new Error(`Properties for topic ${params.name} were not acknowledged within 3 seconds`));
       }, 3000);
     });
   }
