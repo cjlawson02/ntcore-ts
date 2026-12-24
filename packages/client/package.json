@@ -1,6 +1,6 @@
 {
   "name": "@ntcore-ts/client",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "TypeScript client for WPILib NetworkTables 4.1 protocol",
   "license": "MIT",
   "type": "module",
