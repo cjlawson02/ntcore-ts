@@ -1,5 +1,21 @@
 # @ntcore-ts/client
 
+## 2.0.1
+
+### Patch Changes
+
+- [#749](https://github.com/cjlawson02/ntcore-ts/pull/749) [`45eb998`](https://github.com/cjlawson02/ntcore-ts/commit/45eb9983ab98d7a1d4154d6fb00c2c4884d63c31) Thanks [@jonahsnider](https://github.com/jonahsnider)! - Keep custom type strings on incoming announcements so other topics in the same frame are still discovered.
+
+- [#750](https://github.com/cjlawson02/ntcore-ts/pull/750) [`2e86b8b`](https://github.com/cjlawson02/ntcore-ts/commit/2e86b8b7c8be72692ee3f6f9b24499e2b710c961) Thanks [@jonahsnider](https://github.com/jonahsnider)! - Reject pending publishes on disconnect and clean up timed-out publishers so a late announcement cannot reactivate them.
+  
+  `setProperties` now also rejects on disconnect and listens for its acknowledgement on the connection that delivered it, so it no longer misses the ack after a reconnect.
+
+- [#759](https://github.com/cjlawson02/ntcore-ts/pull/759) [`1ff2e8b`](https://github.com/cjlawson02/ntcore-ts/commit/1ff2e8b5f85db26c0517a94660b934264a59f06b) Thanks [@cjlawson02](https://github.com/cjlawson02)! - Reduce per-message overhead when receiving data:
+  
+  - Reuse value-validation schemas instead of rebuilding them on every incoming value update.
+  - Parse each incoming JSON topic value once instead of twice.
+  - Pending `publish` and `setProperties` calls now settle from the socket's already-parsed messages instead of each re-parsing every text frame, which was costly at startup and on reconnect when many topics publish at once.
+
 ## 2.0.0
 
 ### Major Changes
